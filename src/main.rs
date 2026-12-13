@@ -3,7 +3,7 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use rand::{Rng, rngs::ThreadRng};
+use rand::{RngExt, rngs::ThreadRng};
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
@@ -53,7 +53,7 @@ impl Game {
     fn new(area: Rect) -> Self {
         let width = area.width.saturating_sub(2).max(10);
         let height = area.height.saturating_sub(4).max(5);
-        let rng = rand::thread_rng();
+        let rng = rand::rng();
 
         let mid_x = width / 2;
         let mid_y = height / 2;
@@ -89,8 +89,8 @@ impl Game {
     /// Places a new apple randomly on the board
     fn place_apple(&mut self) {
         for _ in 0..1000 {
-            let x = self.rng.gen_range(0..self.width);
-            let y = self.rng.gen_range(0..self.height);
+            let x = self.rng.random_range(0..self.width);
+            let y = self.rng.random_range(0..self.height);
             let cand = Point { x, y };
             if !self.snake.iter().any(|s| s.x == x && s.y == y) {
                 self.apple = cand;
@@ -160,7 +160,7 @@ impl Game {
         // Check apple collision
         if new_head.x == self.apple.x && new_head.y == self.apple.y {
             self.score += 1;
-            if self.score % 5 == 0 {
+            if self.score.is_multiple_of(5) {
                 self.level = 1 + (self.score / 5);
             }
             self.place_apple();
@@ -178,7 +178,7 @@ impl Game {
 }
 
 /// Draws the main game screen
-fn draw_game<B: ratatui::backend::Backend>(f: &mut Frame<B>, game: &Game, area: Rect) {
+fn draw_game(f: &mut Frame<'_>, game: &Game, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .margin(1)
@@ -279,7 +279,7 @@ fn draw_game<B: ratatui::backend::Backend>(f: &mut Frame<B>, game: &Game, area: 
 }
 
 /// Draws the main menu screen
-fn draw_menu<B: ratatui::backend::Backend>(f: &mut Frame<B>, area: Rect) {
+fn draw_menu(f: &mut Frame<'_>, area: Rect) {
     let block = Block::default().borders(Borders::ALL).title("Snake - Menu");
     f.render_widget(block, area);
 
@@ -328,34 +328,36 @@ fn main() -> Result<(), io::Error> {
 }
 
 /// Game loop: handles menu, game, and restart logic
-fn run_app<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> io::Result<()> {
+fn run_app(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
     let mut show_menu = true;
     let mut game_opt: Option<Game> = None;
 
     loop {
         // Draw either the menu or the game
-        terminal.draw(|f| {
-            let size = f.size();
-            if show_menu {
-                draw_menu(f, size);
-            } else if let Some(g) = &game_opt {
-                draw_game(f, g, size);
-            }
-        })?;
+        terminal
+            .draw(|f| {
+                let size = f.area();
+                if show_menu {
+                    draw_menu(f, size);
+                } else if let Some(g) = &game_opt {
+                    draw_game(f, g, size);
+                }
+            })
+            .map_err(|e| io::Error::other(e.to_string()))?;
 
         // Menu input handling
         if show_menu {
-            if event::poll(Duration::from_millis(200))? {
-                if let Event::Key(KeyEvent { code, .. }) = event::read()? {
-                    match code {
-                        KeyCode::Char('q') | KeyCode::Char('Q') => return Ok(()),
-                        KeyCode::Enter => {
-                            let size = terminal.get_frame().size();
-                            game_opt = Some(Game::new(size));
-                            show_menu = false;
-                        }
-                        _ => {}
+            if event::poll(Duration::from_millis(200))?
+                && let Event::Key(KeyEvent { code, .. }) = event::read()?
+            {
+                match code {
+                    KeyCode::Char('q') | KeyCode::Char('Q') => return Ok(()),
+                    KeyCode::Enter => {
+                        let size = terminal.get_frame().area();
+                        game_opt = Some(Game::new(size));
+                        show_menu = false;
                     }
+                    _ => {}
                 }
             }
             continue;
@@ -367,9 +369,11 @@ fn run_app<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> io::Resu
             let mut last_tick = Instant::now();
 
             loop {
-                terminal.draw(|f| {
-                    draw_game(f, game, f.size());
-                })?;
+                terminal
+                    .draw(|f| {
+                        draw_game(f, game, f.area());
+                    })
+                    .map_err(|e| io::Error::other(e.to_string()))?;
 
                 let timeout = Duration::from_millis(16);
                 if event::poll(timeout)? {
@@ -392,7 +396,7 @@ fn run_app<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> io::Resu
                             code: KeyCode::Char('R'),
                             ..
                         }) => {
-                            let size = terminal.get_frame().size();
+                            let size = terminal.get_frame().area();
                             *game = Game::new(size);
                             break;
                         }
@@ -446,18 +450,20 @@ fn run_app<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>) -> io::Resu
 
             // Game over loop: wait for R or Q
             loop {
-                terminal.draw(|f| draw_game(f, game, f.size()))?;
-                if event::poll(Duration::from_millis(200))? {
-                    if let Event::Key(KeyEvent { code, .. }) = event::read()? {
-                        match code {
-                            KeyCode::Char('q') | KeyCode::Char('Q') => return Ok(()),
-                            KeyCode::Char('r') | KeyCode::Char('R') => {
-                                let size = terminal.get_frame().size();
-                                *game = Game::new(size);
-                                break;
-                            }
-                            _ => {}
+                terminal
+                    .draw(|f| draw_game(f, game, f.area()))
+                    .map_err(|e| io::Error::other(e.to_string()))?;
+                if event::poll(Duration::from_millis(200))?
+                    && let Event::Key(KeyEvent { code, .. }) = event::read()?
+                {
+                    match code {
+                        KeyCode::Char('q') | KeyCode::Char('Q') => return Ok(()),
+                        KeyCode::Char('r') | KeyCode::Char('R') => {
+                            let size = terminal.get_frame().area();
+                            *game = Game::new(size);
+                            break;
                         }
+                        _ => {}
                     }
                 }
             }
